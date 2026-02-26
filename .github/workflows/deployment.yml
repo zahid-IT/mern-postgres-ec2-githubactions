@@ -27,19 +27,33 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       ########################################
-      # 3️⃣ Build & Push Docker Images (with SHA tag)
+      # 3️⃣ Build & Push Backend Docker Image
       ########################################
-      - name: Build & Push Docker Images
+      - name: Build & Push Backend
         uses: docker/build-push-action@v5
         with:
-          context: .
+          context: ./backend
+          file: ./backend/Dockerfile
           push: true
           tags: |
-            ${{ secrets.DOCKER_USERNAME }}/mernappwithgithubactions:latest
-            ${{ secrets.DOCKER_USERNAME }}/mernappwithgithubactions:${{ github.sha }}
+            ${{ secrets.DOCKER_USERNAME }}/backend:${{ github.sha }}
+            ${{ secrets.DOCKER_USERNAME }}/backend:latest
 
       ########################################
-      # 4️⃣ Deploy to EC2 via SSH
+      # 4️⃣ Build & Push Frontend Docker Image
+      ########################################
+      - name: Build & Push Frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/frontend:${{ github.sha }}
+            ${{ secrets.DOCKER_USERNAME }}/frontend:latest
+
+      ########################################
+      # 5️⃣ Deploy to EC2 via SSH
       ########################################
       - name: Deploy to EC2 via SSH
         uses: appleboy/ssh-action@v1.0.3
@@ -63,7 +77,8 @@ jobs:
             DB_USER="${{ secrets.DB_USER }}"
             DB_PASSWORD="${{ secrets.DB_PASSWORD }}"
             DB_NAME="${{ secrets.DB_NAME }}"
-            IMAGE_TAG="${{ github.sha }}"
+            BACKEND_TAG="${{ github.sha }}"
+            FRONTEND_TAG="${{ github.sha }}"
 
             ########################################
             # Docker login on EC2
@@ -81,23 +96,19 @@ jobs:
             ########################################
             # Create .env file safely
             ########################################
-            echo "DOCKER_USERNAME=$DOCKER_USERNAME" > .env
-            echo "DB_USER=$DB_USER" >> .env
+            echo "DB_USER=$DB_USER" > .env
             echo "DB_PASSWORD=$DB_PASSWORD" >> .env
             echo "DB_NAME=$DB_NAME" >> .env
-            echo "IMAGE_TAG=$IMAGE_TAG" >> .env
+            echo "BACKEND_TAG=$BACKEND_TAG" >> .env
+            echo "FRONTEND_TAG=$FRONTEND_TAG" >> .env
 
             ########################################
-            # Verify .env file
+            # Pull backend and frontend images
             ########################################
-            ls -la
-            cat .env
-
-            ########################################
-            # Pull latest Docker images using SHA tag
-            ########################################
-            docker pull $DOCKER_USERNAME/mernappwithgithubactions:$IMAGE_TAG
-            docker pull $DOCKER_USERNAME/mernappwithgithubactions:latest
+            docker pull $DOCKER_USERNAME/backend:$BACKEND_TAG
+            docker pull $DOCKER_USERNAME/backend:latest
+            docker pull $DOCKER_USERNAME/frontend:$FRONTEND_TAG
+            docker pull $DOCKER_USERNAME/frontend:latest
 
             ########################################
             # Stop old containers
