@@ -1,4 +1,4 @@
-name: Build Push and Deploy
+name: Build, Push and Deploy
 
 on:
   push:
@@ -6,83 +6,119 @@ on:
       - main
 
 jobs:
-
-  build-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
 
     steps:
 
-    - name: Checkout code
-      uses: actions/checkout@v4
+      ########################################
+      # 1️⃣ Checkout code
+      ########################################
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-    # Login to Docker Hub
-    - name: Login to Docker Hub
-      uses: docker/login-action@v3
-      with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+      ########################################
+      # 2️⃣ Login to Docker Hub
+      ########################################
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
 
-    # Use Git SHA as tag
-    - name: Set IMAGE_TAG
-      run: echo "IMAGE_TAG=${GITHUB_SHA}" >> $GITHUB_ENV
+      ########################################
+      # 3️⃣ Build & Push Docker Images (with SHA tag)
+      ########################################
+      - name: Build & Push Docker Images
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/mernappwithgithubactions:latest
+            ${{ secrets.DOCKER_USERNAME }}/mernappwithgithubactions:${{ github.sha }}
 
-    # Build backend image with SHA tag
-    - name: Build backend image
-      run: |
-        docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/backend:${{ env.IMAGE_TAG }} ./backend
+      ########################################
+      # 4️⃣ Deploy to EC2 via SSH
+      ########################################
+      - name: Deploy to EC2 via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script_stop: true
+          script: |
+            set -ex
 
-    # Build frontend image with SHA tag
-    - name: Build frontend image
-      run: |
-        docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/frontend:${{ env.IMAGE_TAG }} ./frontend
+            echo "=============================="
+            echo "Starting Production Deployment"
+            echo "=============================="
 
-    # Push backend image
-    - name: Push backend image
-      run: |
-        docker push ${{ secrets.DOCKERHUB_USERNAME }}/backend:${{ env.IMAGE_TAG }}
+            ########################################
+            # Set environment variables from GitHub Secrets
+            ########################################
+            DOCKER_USERNAME="${{ secrets.DOCKER_USERNAME }}"
+            DOCKER_PASSWORD="${{ secrets.DOCKER_PASSWORD }}"
+            DB_USER="${{ secrets.DB_USER }}"
+            DB_PASSWORD="${{ secrets.DB_PASSWORD }}"
+            DB_NAME="${{ secrets.DB_NAME }}"
+            IMAGE_TAG="${{ github.sha }}"
 
-    # Push frontend image
-    - name: Push frontend image
-      run: |
-        docker push ${{ secrets.DOCKERHUB_USERNAME }}/frontend:${{ env.IMAGE_TAG }}
+            ########################################
+            # Docker login on EC2
+            ########################################
+            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
 
-    # SSH setup
-    - name: Setup SSH
-      uses: webfactory/ssh-agent@v0.9.0
-      with:
-        ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
+            ########################################
+            # Clean deployment directory and clone repo
+            ########################################
+            rm -rf /home/ubuntu/myapp
+            mkdir -p /home/ubuntu/myapp
+            cd /home/ubuntu/myapp
+            git clone https://github.com/zahid-IT/mern-postgres-ec2-githubactions.git .
 
-    # Deploy on EC2
-    - name: Deploy to EC2
-      run: |
-        ssh -o StrictHostKeyChecking=no ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} << EOF
+            ########################################
+            # Create .env file safely
+            ########################################
+            echo "DOCKER_USERNAME=$DOCKER_USERNAME" > .env
+            echo "DB_USER=$DB_USER" >> .env
+            echo "DB_PASSWORD=$DB_PASSWORD" >> .env
+            echo "DB_NAME=$DB_NAME" >> .env
+            echo "IMAGE_TAG=$IMAGE_TAG" >> .env
 
-        cd ~/mern-postgres-ec2-githubactions
+            ########################################
+            # Verify .env file
+            ########################################
+            ls -la
+            cat .env
 
-        git pull origin main
+            ########################################
+            # Pull latest Docker images using SHA tag
+            ########################################
+            docker pull $DOCKER_USERNAME/mernappwithgithubactions:$IMAGE_TAG
+            docker pull $DOCKER_USERNAME/mernappwithgithubactions:latest
 
-        # Create .env file from secrets
-        cat > .env << EOL
-        DB_USER=${{ secrets.DB_USER }}
-        DB_PASSWORD=${{ secrets.DB_PASSWORD }}
-        DB_NAME=${{ secrets.DB_NAME }}
-        DB_HOST=${{ secrets.DB_HOST }}
-        DB_PORT=${{ secrets.DB_PORT }}
-        BACKEND_TAG=${{ github.sha }}
-        FRONTEND_TAG=${{ github.sha }}
-        EOL
+            ########################################
+            # Stop old containers
+            ########################################
+            docker compose --env-file .env down || true
 
-        # Pull images using SHA tag
-        docker pull ${{ secrets.DOCKERHUB_USERNAME }}/backend:${{ github.sha }}
-        docker pull ${{ secrets.DOCKERHUB_USERNAME }}/frontend:${{ github.sha }}
+            ########################################
+            # Start new containers
+            ########################################
+            docker compose --env-file .env up -d
 
-        # Stop running containers
-        docker compose down
+            ########################################
+            # Show running containers
+            ########################################
+            docker compose --env-file .env ps
 
-        # Start containers using SHA-tagged images
-        BACKEND_IMAGE=${{ secrets.DOCKERHUB_USERNAME }}/backend:${{ github.sha }}
-        FRONTEND_IMAGE=${{ secrets.DOCKERHUB_USERNAME }}/frontend:${{ github.sha }}
+            ########################################
+            # Cleanup unused images
+            ########################################
+            docker image prune -f
 
-        docker compose up -d --build
-
-        EOF
+            echo "=============================="
+            echo "Deployment Completed Successfully"
+            echo "=============================="
